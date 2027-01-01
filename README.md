@@ -22,9 +22,9 @@
 
 ## About Amplify
 
-Amplify is an independent desktop client for your Spotify library and local music collection, built on [Angelydapeely56/Mystify](https://github.com/Angelydapeely56/Mystify) in Rust. Instead of wrapping a web browser in Electron or Chromium, Amplify draws its interface directly on the GPU using a custom `wgpu` UI toolkit (`rust-glass`). That keeps startup quick, scrolling responsive, and memory and VRAM usage low — even while you leave it open all day alongside games or heavy creative apps.
+Amplify is an independent desktop client for your Spotify library and local music collection, written from the ground up in Rust. Instead of wrapping a web browser in Electron or Chromium, Amplify draws its interface directly on the GPU using a custom `wgpu` UI toolkit (`rust-glass`). That keeps startup quick, scrolling responsive, and memory and VRAM usage low — even while you leave it open all day alongside games or heavy creative apps.
 
-On top of upstream Mystify, Amplify includes **Nova Automix**, **customizable keyboard shortcuts**, an **Amplify-locked updater** (checks `akshit552/Amplify` Releases and refuses non-`Amplify-` binaries so updates never revert to Mystify), automated upstream release syncing, and native **Android Phone** & **Android TV** apps.
+Amplify also includes **Nova Automix**, **customizable keyboard shortcuts**, smooth **lyrics view transitions**, an **Amplify-locked updater** (`akshit552/Amplify` Releases), automated upstream syncing, and native **Android Phone** & **Android TV** apps.
 
 ---
 
@@ -124,7 +124,7 @@ gradle :mobile:assembleRelease :tv:assembleRelease
 
 ## Feedback, Disclaimer & License
 
-- **Independent project:** Amplify is an unofficial client based on [Angelydapeely56/Mystify](https://github.com/Angelydapeely56/Mystify) and is not affiliated with, endorsed by, or sponsored by Spotify AB. Spotify and its logo are trademarks of their respective owners.
+- **Independent project:** Amplify is an unofficial client and is not affiliated with, endorsed by, or sponsored by Spotify AB. Spotify and its logo are trademarks of their respective owners.
 - **License:** [MIT License](LICENSE). Bundled third-party resources with separate terms:
   - [PlayPlay resources](crates/mystify-core/src/playplay/data/NOTICE.md) (CC BY-NC-SA 4.0, non-commercial)
   - [Lyrics reading dictionaries](crates/mystify-core/src/readings/data/NOTICE.md)
