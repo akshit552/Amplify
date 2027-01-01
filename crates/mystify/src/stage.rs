@@ -706,16 +706,39 @@ impl Desk {
             let b = Rect { min: a.min + vec2(0., 52.), max: a.max - vec2(0., 12.) };
             let (w, h) = (b.width(), b.height());
             let gap = if w < 760. { 28. } else { 48. };
-            if words && w < 560. {
-                // No room for both: the words take the place of the cover.
-                let deck = w.min(480.);
-                self.deck(ui, sub(b, (w - deck) * 0.5, h - DECK, deck, DECK));
-                if let Some(t) = &playing {
-                    self.verse(ui, sub(b, 0., 0., w, h - DECK - 16.), t, self.audio.position_ms, false)
+            let lerp = |a: f32, b: f32, t: f32| a + (b - a) * t;
+            let lyrics_t = ui.ctx.animate_bool(Id::new("stage-lyrics-t"), words, crate::shell::SLIDE).clamp(0., 1.);
+            let show_lyrics = lyrics_t > 0.005 && playing.is_some();
+            if w < 560. {
+                let z = w.min(h - DECK - 24.).max(80.);
+                let top = ((h - z - 24. - DECK) * 0.5).max(0.);
+                let deck_w = lerp(w, w.min(480.), lyrics_t);
+                let deck_x = (w - deck_w) * 0.5;
+                let deck_y = lerp(top + z + 8., h - DECK, lyrics_t);
+                if lyrics_t < 0.995 {
+                    let prev_op = ui.opacity;
+                    ui.opacity = prev_op * (1. - lyrics_t);
+                    self.stage_art(ui, sub(b, (w - z) * 0.5, top - 14. * lyrics_t, z, z));
+                    ui.opacity = prev_op;
                 }
-            } else if words {
+                self.deck(ui, sub(b, deck_x, deck_y, deck_w, DECK));
+                if show_lyrics {
+                    if let Some(song) = &playing {
+                        let prev_op = ui.opacity;
+                        ui.opacity = prev_op * lyrics_t;
+                        self.verse(
+                            ui,
+                            sub(b, 0., 14. * (1. - lyrics_t), w, h - DECK - 16.),
+                            song,
+                            self.audio.position_ms,
+                            false,
+                        );
+                        ui.opacity = prev_op;
+                    }
+                }
+            } else {
                 let (mut col, min_col, max_col) = stage_column_width(w, gap, self.extra.stage_split);
-                if max_col > min_col + 1. {
+                if words && max_col > min_col + 1. {
                     let edge_w = gap.clamp(16., 32.);
                     let edge = rect(b.left() + col + (gap - edge_w) * 0.5, b.top(), edge_w, h);
                     let id = ui.make_id("stage-lyrics-edge");
@@ -761,37 +784,57 @@ impl Desk {
                         vec2(b.left() + col + gap * 0.5, b.center().y),
                         vec2(3. + hover, line_h),
                     );
-                    ui.painter().fill(line, Corner::Capsule, Color::white(0.08 + 0.30 * hover));
+                    ui.painter().fill(line, Corner::Capsule, Color::white((0.08 + 0.30 * hover) * lyrics_t));
                     ui.focus_ring(id, line, 5.);
                     if let Some(n) = ui.access(id, rust_glass::accessibility::Role::Slider, edge) {
                         n.label(tr("Side panel width")).numeric(col.into(), min_col.into(), max_col.into(), None);
                     }
                     ui.ctx.focusable(id);
                 }
-                let z = col.min(h - DECK - 24.).max(80.);
-                let top = ((h - z - 24. - DECK) * 0.5).max(0.);
-                let art_x = (col - z) * 0.5;
-                let deck_w = col.min(z.max(420.));
-                let deck_x = (col - deck_w) * 0.5;
-                self.stage_art(ui, sub(b, art_x, top, z, z));
-                self.deck(ui, sub(b, deck_x, top + z + 8., deck_w, DECK));
-                if let Some(t) = &playing {
-                    let lyrics_w = (w - col - gap).max(1.);
-                    self.verse(ui, sub(b, col + gap, 0., lyrics_w, h), t, self.audio.position_ms, w >= 760.)
-                }
-            } else if w < 560. {
-                let z = w.min(h - DECK - 24.).max(80.);
-                let top = ((h - z - 24. - DECK) * 0.5).max(0.);
-                self.stage_art(ui, sub(b, (w - z) * 0.5, top, z, z));
-                self.deck(ui, sub(b, 0., top + z + 8., w, DECK));
-            } else {
+                // Centered layout (lyrics_t = 0)
                 let max_z = if self.v.fullscreen { 720. } else { 640. };
-                let z = (w * 0.48).min(h - 24.).min(max_z);
-                let deck = (w - z - gap).min(440.);
-                let x = (w - z - gap - deck) * 0.5;
-                self.stage_art(ui, sub(b, x, (h - z) * 0.5, z, z));
-                // Most titles take one of the two lines, so the middle of the deck lies lower.
-                self.deck(ui, sub(b, x + z + gap, (h - DECK) * 0.5 - 16., deck, DECK))
+                let z0 = (w * 0.48).min(h - 24.).min(max_z);
+                let deck0_w = (w - z0 - gap).min(440.);
+                let x0 = (w - z0 - gap - deck0_w) * 0.5;
+                let art0 = (x0, (h - z0) * 0.5, z0);
+                let deck0 = (x0 + z0 + gap, (h - DECK) * 0.5 - 16., deck0_w);
+
+                // Lyrics split layout (lyrics_t = 1)
+                let z1 = col.min(h - DECK - 24.).max(80.);
+                let top1 = ((h - z1 - 24. - DECK) * 0.5).max(0.);
+                let art1 = ((col - z1) * 0.5, top1, z1);
+                let deck1_w = col.min(z1.max(420.));
+                let deck1 = ((col - deck1_w) * 0.5, top1 + z1 + 8., deck1_w);
+
+                let az = lerp(art0.2, art1.2, lyrics_t);
+                let ax = lerp(art0.0, art1.0, lyrics_t);
+                let ay = lerp(art0.1, art1.1, lyrics_t);
+                self.stage_art(ui, sub(b, ax, ay, az, az));
+                self.deck(
+                    ui,
+                    sub(
+                        b,
+                        lerp(deck0.0, deck1.0, lyrics_t),
+                        lerp(deck0.1, deck1.1, lyrics_t),
+                        lerp(deck0.2, deck1.2, lyrics_t),
+                        DECK,
+                    ),
+                );
+                if show_lyrics {
+                    if let Some(song) = &playing {
+                        let lyrics_w = (w - col - gap).max(1.);
+                        let prev_op = ui.opacity;
+                        ui.opacity = prev_op * lyrics_t;
+                        self.verse(
+                            ui,
+                            sub(b, col + gap + 22. * (1. - lyrics_t), 0., lyrics_w, h),
+                            song,
+                            self.audio.position_ms,
+                            w >= 760.,
+                        );
+                        ui.opacity = prev_op;
+                    }
+                }
             }
         });
         if self.v.stage.eq_open && self.v.expanded && t > 0.5 {

@@ -24,6 +24,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.google.zxing.BarcodeFormat
@@ -31,89 +32,19 @@ import com.google.zxing.EncodeHintType
 import com.google.zxing.qrcode.QRCodeWriter
 
 /**
- * Original Amplify geometric "A" prism & audio-pulse emblem.
- * Intentionally distinct from Spotify's three curved horizontal bars.
+ * Renders the official Amplify blue-wave emblem across Android Phone & Android TV.
  */
 @Composable
 fun AmplifyLogoMark(
     modifier: Modifier = Modifier,
     size: Dp = 42.dp,
-    showBadgeBackground: Boolean = false,
+    @Suppress("UNUSED_PARAMETER") showBadgeBackground: Boolean = false,
 ) {
-    Canvas(modifier = modifier.size(size)) {
-        val w = this.size.width
-        val h = this.size.height
-        val grad = Brush.linearGradient(
-            colors = listOf(AmplifyPalette.CyanBright, AmplifyPalette.ElectricBlue, AmplifyPalette.Cobalt),
-            start = Offset(w * 0.2f, h * 0.08f),
-            end = Offset(w * 0.85f, h * 0.92f),
-        )
-        if (showBadgeBackground) {
-            drawRoundRect(
-                color = Color(0xFF070C17),
-                cornerRadius = CornerRadius(w * 0.24f, w * 0.24f),
-            )
-            drawRoundRect(
-                brush = Brush.linearGradient(
-                    listOf(AmplifyPalette.Cyan.copy(alpha = 0.35f), AmplifyPalette.Cobalt.copy(alpha = 0.35f))
-                ),
-                cornerRadius = CornerRadius(w * 0.24f, w * 0.24f),
-                style = Stroke(width = w * 0.03f),
-            )
-        }
-        val pad = if (showBadgeBackground) w * 0.14f else w * 0.04f
-        val topX = w * 0.50f
-        val topY = pad + h * 0.04f
-        val botY = h - pad - h * 0.04f
-        val leftX = pad + w * 0.08f
-        val rightX = w - pad - w * 0.08f
-        val strokeW = (w * 0.085f).coerceAtLeast(2f)
-
-        // Outer segmented geometric "A" legs
-        val outerA = Path().apply {
-            moveTo(leftX, botY)
-            lineTo(topX, topY)
-            lineTo(rightX, botY)
-        }
-        drawPath(
-            path = outerA,
-            brush = grad,
-            style = Stroke(width = strokeW, cap = StrokeCap.Round, join = StrokeJoin.Round),
-        )
-
-        // Inner audio prism triangle
-        val pTopY = topY + (botY - topY) * 0.31f
-        val pBotY = topY + (botY - topY) * 0.60f
-        val pHalfW = (rightX - leftX) * 0.20f
-        val prism = Path().apply {
-            moveTo(topX, pTopY)
-            lineTo(topX - pHalfW, pBotY)
-            lineTo(topX + pHalfW, pBotY)
-            close()
-        }
-        drawPath(
-            path = prism,
-            brush = grad,
-            style = Stroke(width = strokeW * 0.62f, cap = StrokeCap.Round, join = StrokeJoin.Round),
-        )
-
-        // Horizontal pulse wave across the crossbar of the "A"
-        val wy = topY + (botY - topY) * 0.78f
-        val wave = Path().apply {
-            moveTo(leftX + (rightX - leftX) * 0.20f, wy)
-            lineTo(topX - w * 0.08f, wy)
-            lineTo(topX - w * 0.04f, wy - h * 0.06f)
-            lineTo(topX, wy + h * 0.07f)
-            lineTo(topX + w * 0.045f, wy - h * 0.045f)
-            lineTo(topX + w * 0.08f, wy)
-            lineTo(rightX - (rightX - leftX) * 0.20f, wy)
-        }
-        drawPath(
-            path = wave,
-            color = AmplifyPalette.CyanBright,
-            style = Stroke(width = strokeW * 0.45f, cap = StrokeCap.Round, join = StrokeJoin.Round),
-        )
-    }
+    Image(
+        painter = painterResource(id = R.drawable.amplify_logo),
+        contentDescription = "Amplify",
+        modifier = modifier.size(size),
+    )
 }
 
 @Composable

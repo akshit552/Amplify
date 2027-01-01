@@ -812,16 +812,29 @@ impl Desk {
             if auto_hide && hover_t > 0.05 { shelf } else { Rect::default() },
             if finder && !side_open { opener } else { Rect::default() },
         ];
-        let glass_lyrics = self.v.lyrics_open && expand < 0.5;
-        if let (true, Some(song)) = (glass_lyrics, self.audio.now_playing.clone()) {
+        let glass_lyrics = self.v.lyrics_open && expand < 0.5 && self.audio.now_playing.is_some();
+        let lyrics_t = ctx.animate_bool(Id::new("glass-lyrics-t"), glass_lyrics, SLIDE).clamp(0., 1.);
+        if lyrics_t < 0.995 {
+            self.content(
+                ctx,
+                page,
+                (1. - expand * 2.).max(0.) * (1. - lyrics_t),
+                (inset, bar_h + gap + 20.),
+                (28., 72.),
+                lang_alpha,
+                lang_slide - 10. * lyrics_t,
+            );
+            self.v.page_targets = self.v.right_targets.len();
+        }
+        if let (true, Some(song)) = (lyrics_t > 0.005, self.audio.now_playing.clone()) {
             // The bar gets its second row at once, the lines make room for it smoothly.
             let bar_room = ctx.animate(Id::new("glass-lyrics-bar"), bar_h, SLIDE);
             let lyrics_box = Rect {
-                min: vec2(page.left(), inset),
+                min: vec2(page.left(), inset + 16. * (1. - lyrics_t)),
                 max: vec2(page.right(), (bar.bottom() - bar_room - 12.).max(inset + 120.)),
             };
             region(ctx, "glass-lyrics-page", lyrics_box, |ui| {
-                ui.opacity = (1. - expand * 2.).max(0.) * lang_alpha;
+                ui.opacity = (1. - expand * 2.).max(0.) * lang_alpha * lyrics_t;
                 // Without steps, as the panels at the sides slide.
                 let pad = (lyrics_box.width() * 0.06).clamp(16., 44.);
                 self.verse(ui, lyrics_box.shrink2(vec2(pad, 8.)), &song, self.audio.position_ms, true);
@@ -829,10 +842,9 @@ impl Desk {
                     self.v.lyrics_open = false;
                 }
             });
-            self.v.page_targets = self.v.right_targets.len();
-        } else {
-            self.content(ctx, page, (1. - expand * 2.).max(0.), (inset, bar_h + gap + 20.), (28., 72.), lang_alpha, lang_slide);
-            self.v.page_targets = self.v.right_targets.len();
+            if lyrics_t >= 0.995 {
+                self.v.page_targets = self.v.right_targets.len();
+            }
         }
         if auto_hide {
             if hover_t > 0.005 {

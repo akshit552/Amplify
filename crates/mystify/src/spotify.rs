@@ -194,9 +194,12 @@ impl Desk {
             } else {
                 main.shrink2(vec2(if css::spotify() { SIDE + 24. } else { SIDE }, 0.))
             };
-            match song.as_ref().filter(|_| lyrics_mode) {
-                Some(song) => self.lyrics_page(ctx, main, song, 1. - expand),
-                None => self.content(ctx, body, (1. - expand * 2.).max(0.), (SIDE, 32.), (0., 0.), 1., 0.),
+            let lyrics_t = slide(ctx, "spotify-lyrics-t", lyrics_mode && song.is_some());
+            if lyrics_t < 0.995 {
+                self.content(ctx, body, (1. - expand * 2.).max(0.) * (1. - lyrics_t), (SIDE, 32.), (0., 0.), 1., -10. * lyrics_t);
+            }
+            if let Some(song) = song.as_ref().filter(|_| lyrics_t > 0.005) {
+                self.lyrics_page(ctx, main.translate(vec2(0., 16. * (1. - lyrics_t))), song, (1. - expand) * lyrics_t);
             }
             // After the page, whose scroll position it follows. It lies in the background all the same.
             self.page_panel(ctx, main, 1. - expand);

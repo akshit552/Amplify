@@ -95,7 +95,7 @@ Lyrics are fetched concurrently from Spotify, LyricsPlus, BiniLyrics, and LRCLIB
 Located under [`android/`](android/) — built with Kotlin, Jetpack Compose, OkHttp, Coil, and ZXing, supporting **both 32-bit (`armeabi-v7a`) and 64-bit (`arm64-v8a`)** devices (plus `x86` / `x86_64`):
 
 - **Amplify Mobile (`Amplify-Mobile-0.10.6.apk`):** Embedded Spotify OAuth 2.0 + PKCE login page, Home/Search/Library, Spotify Connect device switcher, Jam host/join (respecting Spotify Premium requirements), Nova Automix mode selector, and CrashGuard recovery.
-- **Amplify TV (`Amplify-TV-0.10.6.apk`):** Dark ambient cyan TV interface with Amplify's custom geometric prism **"A"** logo, left vertical navigation rail, floating Now Playing pill, quick-pick cards, D-pad glowing cyan focus cards, QR + pairing-code login screen, Connect, and Jam.
+- **Amplify TV (`Amplify-TV-0.10.6.apk`):** Dark ambient cyan TV interface with the Amplify blue wave logo, left vertical navigation rail, floating Now Playing pill, quick-pick cards, D-pad glowing cyan focus cards, QR + pairing-code login screen, Connect, and Jam.
 
 ---
 
