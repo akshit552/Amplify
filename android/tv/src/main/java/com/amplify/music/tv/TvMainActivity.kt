@@ -626,8 +626,18 @@ private fun TvCodeLoginScreen(
     appState: AmplifyAppState,
     onDismiss: () -> Unit,
 ) {
-    var tokenInput by remember { mutableStateOf("") }
-    val pairUrl = "https://accounts.spotify.com/activate?code=${ui.tvPairingCode}"
+    androidx.compose.runtime.LaunchedEffect(Unit) {
+        if (!ui.loginInProgress && ui.activeDeviceCode == null) {
+            appState.beginSpotifyLogin(null)
+        }
+    }
+    androidx.compose.runtime.LaunchedEffect(ui.signedIn) {
+        if (ui.signedIn) onDismiss()
+    }
+    val dc = ui.activeDeviceCode
+    val pairUrl = dc?.verificationUriComplete?.ifBlank { dc.verificationUri }
+        ?: "https://spotify.com/pair"
+    val displayCode = ui.tvPairingCode.ifBlank { "······" }
 
     Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize().padding(48.dp)) {
         Row(
@@ -639,7 +649,7 @@ private fun TvCodeLoginScreen(
                 .border(1.5.dp, AmplifyPalette.Cyan.copy(alpha = 0.45f), RoundedCornerShape(26.dp))
                 .padding(36.dp),
         ) {
-            // Left: QR code
+            // Left: live Spotify QR code
             Box(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
@@ -650,7 +660,7 @@ private fun TvCodeLoginScreen(
                 QrCodeImage(content = pairUrl, sizeDp = 190.dp)
             }
 
-            // Right: Pairing code + instructions
+            // Right: Live Spotify activation code + instructions
             Column(modifier = Modifier.width(380.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     AmplifyLogoMark(size = 36.dp)
@@ -658,7 +668,7 @@ private fun TvCodeLoginScreen(
                     Text("Link Amplify TV", color = AmplifyPalette.TextPrimary, fontSize = 26.sp, fontWeight = FontWeight.Bold)
                 }
                 Text(
-                    "Scan the QR code with your phone or enter this pairing code in Amplify Mobile to sign in without typing your password:",
+                    "Scan the QR code with your phone or visit spotify.com/pair and enter this code to log in with your Spotify account:",
                     color = AmplifyPalette.TextMuted,
                     fontSize = 14.sp,
                 )
@@ -672,35 +682,27 @@ private fun TvCodeLoginScreen(
                         .padding(vertical = 14.dp),
                 ) {
                     Text(
-                        text = ui.tvPairingCode.chunked(3).joinToString("  –  "),
+                        text = displayCode.chunked(4).joinToString("  "),
                         color = AmplifyPalette.CyanBright,
-                        fontSize = 32.sp,
+                        fontSize = 30.sp,
                         fontWeight = FontWeight.ExtraBold,
                         letterSpacing = 4.sp,
                     )
                 }
-                OutlinedTextField(
-                    value = tokenInput,
-                    onValueChange = { tokenInput = it },
-                    label = { Text("Or paste Spotify access token") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
+                if (ui.loginStatus.isNotBlank()) {
+                    Text(ui.loginStatus, color = AmplifyPalette.TextMuted, fontSize = 13.sp)
+                }
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     Button(
-                        onClick = {
-                            if (tokenInput.isNotBlank()) {
-                                appState.signInWithToken(tokenInput)
-                                onDismiss()
-                            } else {
-                                appState.regeneratePairingCode()
-                            }
-                        },
+                        onClick = appState::regeneratePairingCode,
                         colors = ButtonDefaults.buttonColors(containerColor = AmplifyPalette.ElectricBlue),
                     ) {
-                        Text(if (tokenInput.isNotBlank()) "Connect" else "New Code", color = Color(0xFF041320), fontWeight = FontWeight.Bold)
+                        Text("New Code", color = Color(0xFF041320), fontWeight = FontWeight.Bold)
                     }
-                    OutlinedButton(onClick = onDismiss) {
+                    OutlinedButton(onClick = {
+                        appState.cancelSpotifyLogin()
+                        onDismiss()
+                    }) {
                         Text("Back to TV", color = AmplifyPalette.TextPrimary)
                     }
                 }

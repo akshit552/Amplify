@@ -3,7 +3,9 @@ package com.amplify.shared
 import android.content.Context
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -24,7 +26,10 @@ data class AmplifyUiState(
     val playback: PlaybackState = PlaybackState(),
     val jam: JamState = JamState(),
     val destination: AppDestination = AppDestination.HOME,
-    val tvPairingCode: String = SpotifyAuth.generatePairingCode(),
+    val activeDeviceCode: DeviceCode? = null,
+    val loginInProgress: Boolean = false,
+    val loginStatus: String = "",
+    val tvPairingCode: String = "",
     val novaAutomixMode: Int = 1,
     val message: String? = null,
     val loading: Boolean = false,
@@ -34,6 +39,7 @@ class AmplifyAppState(private val context: Context) {
     private val appContext = context.applicationContext
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate + CrashGuard.coroutineHandler)
     private val api = SpotifyApi()
+    private var loginPollJob: Job? = null
 
     private val _ui = MutableStateFlow(AmplifyUiState())
     val ui: StateFlow<AmplifyUiState> = _ui.asStateFlow()
@@ -67,22 +73,80 @@ class AmplifyAppState(private val context: Context) {
         _ui.update { it.copy(novaAutomixMode = clamped, message = "Nova Automix: ${labels[clamped]}") }
     }
 
-    fun regeneratePairingCode() {
-        _ui.update { it.copy(tvPairingCode = SpotifyAuth.generatePairingCode()) }
+    /**
+     * Starts Spotify's real OAuth 2.0 Device Auth flow (no Client ID required).
+     * Invokes `onOpenUrl` with `verification_uri_complete` so Phone can open the real
+     * accounts.spotify.com "Welcome back" page in Chrome Custom Tabs immediately.
+     */
+    fun beginSpotifyLogin(onOpenUrl: ((String) -> Unit)? = null) {
+        loginPollJob?.cancel()
+        loginPollJob = scope.launch {
+            _ui.update { it.copy(loginInProgress = true, loginStatus = "Connecting to Spotify…") }
+            val result = SpotifyAuth.startDeviceLogin()
+            result.onFailure { err ->
+                _ui.update {
+                    it.copy(
+                        loginInProgress = false,
+                        loginStatus = err.message ?: "Couldn't reach Spotify. Check your internet.",
+                        message = err.message,
+                    )
+                }
+            }.onSuccess { code ->
+                _ui.update {
+                    it.copy(
+                        activeDeviceCode = code,
+                        tvPairingCode = code.userCode,
+                        loginStatus = "Complete sign-in on Spotify…",
+                    )
+                }
+                val url = code.verificationUriComplete.ifBlank { code.verificationUri }
+                onOpenUrl?.invoke(url)
+
+                var intervalMs = (code.intervalSec * 1000L).coerceAtLeast(3000L)
+                val deadlineMs = System.currentTimeMillis() + code.expiresInSec * 1000L
+                while (System.currentTimeMillis() < deadlineMs) {
+                    delay(intervalMs)
+                    val poll = SpotifyAuth.pollDeviceToken(appContext, code.deviceCode).getOrNull()
+                    when (poll) {
+                        is DevicePollResult.Approved -> {
+                            _ui.update {
+                                it.copy(
+                                    signedIn = true,
+                                    session = poll.session,
+                                    activeDeviceCode = null,
+                                    loginInProgress = false,
+                                    loginStatus = "",
+                                    message = "Signed in to Spotify",
+                                )
+                            }
+                            refreshAll()
+                            return@launch
+                        }
+                        DevicePollResult.SlowDown -> intervalMs += 5000L
+                        DevicePollResult.Expired -> {
+                            _ui.update { it.copy(loginInProgress = false, loginStatus = "Code expired. Tap to try again.") }
+                            return@launch
+                        }
+                        DevicePollResult.Denied -> {
+                            _ui.update { it.copy(loginInProgress = false, loginStatus = "Sign-in canceled.") }
+                            return@launch
+                        }
+                        else -> Unit
+                    }
+                }
+                _ui.update { it.copy(loginInProgress = false, loginStatus = "Sign-in timed out. Tap to retry.") }
+            }
+        }
     }
 
-    fun onOAuthCallback(code: String, state: String?) {
-        scope.launch {
-            _ui.update { it.copy(loading = true, message = "Signing in with Spotify…") }
-            SpotifyAuth.exchangeCode(appContext, code, state)
-                .onSuccess { session ->
-                    _ui.update { it.copy(signedIn = true, session = session, loading = false, message = "Signed in to Spotify!") }
-                    refreshAll()
-                }
-                .onFailure { err ->
-                    _ui.update { it.copy(loading = false, message = err.message ?: "Sign-in failed") }
-                }
-        }
+    fun cancelSpotifyLogin() {
+        loginPollJob?.cancel()
+        loginPollJob = null
+        _ui.update { it.copy(loginInProgress = false, activeDeviceCode = null, loginStatus = "") }
+    }
+
+    fun regeneratePairingCode() {
+        beginSpotifyLogin(null)
     }
 
     fun signInWithToken(token: String) {
@@ -91,20 +155,25 @@ class AmplifyAppState(private val context: Context) {
             toast("Please enter a valid Spotify token.")
             return
         }
+        loginPollJob?.cancel()
         val session = AuthSession(accessToken = clean, expiresAtMs = System.currentTimeMillis() + 3600_000L)
         SpotifyAuth.saveSession(appContext, session)
-        _ui.update { it.copy(signedIn = true, session = session, message = "Connected to Spotify!") }
+        _ui.update {
+            it.copy(
+                signedIn = true,
+                session = session,
+                loginInProgress = false,
+                activeDeviceCode = null,
+                message = "Connected to Spotify",
+            )
+        }
         refreshAll()
     }
 
     fun signOut() {
+        loginPollJob?.cancel()
         SpotifyAuth.signOut(appContext)
-        _ui.update {
-            AmplifyUiState(
-                tvPairingCode = SpotifyAuth.generatePairingCode(),
-                message = "Signed out.",
-            )
-        }
+        _ui.update { AmplifyUiState(message = "Signed out.") }
     }
 
     private suspend fun validToken(): String? {
@@ -120,18 +189,18 @@ class AmplifyAppState(private val context: Context) {
             val token = validToken() ?: return@launch
             _ui.update { it.copy(loading = true) }
             api.fetchProfile(token).onSuccess { p -> _ui.update { it.copy(profile = p) } }
-            api.fetchPlaylists(token, 12).onSuccess { lists ->
+            api.fetchPlaylists(token, 16).onSuccess { lists ->
                 if (lists.isNotEmpty()) {
                     _ui.update { st ->
-                        val liked = st.quickPicks.firstOrNull { it.isLikedCard } ?: SampleCatalog.quickPicks.first()
+                        val liked = SampleCatalog.quickPicks.first()
                         st.copy(
-                            quickPicks = listOf(liked) + lists.take(3),
-                            madeForYou = if (lists.size > 3) lists.drop(3).take(6) else lists.take(6),
+                            quickPicks = (listOf(liked) + lists).take(8),
+                            madeForYou = if (lists.size > 4) lists.drop(4).take(8) else lists.take(8),
                         )
                     }
                 }
             }
-            api.fetchRecentlyPlayed(token, 10).onSuccess { recent ->
+            api.fetchRecentlyPlayed(token, 12).onSuccess { recent ->
                 if (recent.isNotEmpty()) _ui.update { it.copy(jumpBackIn = recent) }
             }
             api.fetchPlayback(token).onSuccess { pb ->
@@ -157,11 +226,7 @@ class AmplifyAppState(private val context: Context) {
         _ui.update { it.copy(searchQuery = query) }
         if (query.trim().length < 2) return
         scope.launch {
-            val token = validToken()
-            if (token == null) {
-                toast("Sign in with Spotify to search catalog.")
-                return@launch
-            }
+            val token = validToken() ?: return@launch
             _ui.update { it.copy(searching = true) }
             api.searchTracks(token, query)
                 .onSuccess { results -> _ui.update { it.copy(searchResults = results, searching = false) } }
@@ -214,7 +279,7 @@ class AmplifyAppState(private val context: Context) {
             val token = validToken() ?: return@launch
             api.transferPlayback(token, device.id, true)
                 .onSuccess {
-                    toast("Switched playback to ${device.name}")
+                    toast("Playing on ${device.name}")
                     refreshDevices()
                 }
                 .onFailure { toast(friendlyError(it)) }
@@ -226,7 +291,7 @@ class AmplifyAppState(private val context: Context) {
         _ui.update { it.copy(playback = it.playback.copy(volumePercent = clamped)) }
         scope.launch {
             val token = validToken() ?: return@launch
-            api.setVolume(token, clamped).onFailure { /* Ignore rapid slider throttle errors */ }
+            api.setVolume(token, clamped).onFailure { }
         }
     }
 
@@ -237,7 +302,6 @@ class AmplifyAppState(private val context: Context) {
             return
         }
         if (!profile.isPremium) {
-            // Respect Spotify's real Premium requirement honestly!
             _ui.update {
                 it.copy(
                     jam = it.jam.copy(
@@ -258,7 +322,7 @@ class AmplifyAppState(private val context: Context) {
             api.startSpotifyJam(token, deviceId)
                 .onSuccess { started ->
                     val me = JamMember(profile.id.ifBlank { "me" }, profile.displayName, isHost = true, canControl = true)
-                    _ui.update { it.copy(jam = started.copy(members = listOf(me), busy = false), message = "Jam started! Share code ${started.joinCode}") }
+                    _ui.update { it.copy(jam = started.copy(members = listOf(me), busy = false), message = "Jam started! Code ${started.joinCode}") }
                 }
                 .onFailure { err ->
                     _ui.update {
@@ -278,7 +342,7 @@ class AmplifyAppState(private val context: Context) {
     fun joinJam(linkOrCode: String) {
         val clean = linkOrCode.trim()
         if (clean.isBlank()) {
-            toast("Paste a Jam invite link or room code.")
+            toast("Paste a Jam invite link or code.")
             return
         }
         val code = clean.substringAfterLast("/").take(12).uppercase()
@@ -300,7 +364,7 @@ class AmplifyAppState(private val context: Context) {
                     mode = if (isFree) "CONTROL_ONLY" else "LISTEN_ALONG",
                     members = listOf(me),
                     requiresPremiumNotice = isFree,
-                    statusMessage = if (isFree) "Joined Jam ($code) in control-only mode (Free plan)" else "Joined Jam ($code)",
+                    statusMessage = if (isFree) "Joined Jam ($code) in control-only mode" else "Joined Jam ($code)",
                 ),
                 message = "Joined Jam $code",
             )
@@ -308,7 +372,7 @@ class AmplifyAppState(private val context: Context) {
     }
 
     fun leaveJam() {
-        _ui.update { it.copy(jam = JamState(), message = "Left Jam session") }
+        _ui.update { it.copy(jam = JamState(), message = "Left Jam") }
     }
 
     private fun friendlyError(err: Throwable): String {
@@ -317,7 +381,7 @@ class AmplifyAppState(private val context: Context) {
             401 -> "Session expired. Please sign in again."
             403 -> "Spotify Premium is required for this playback action."
             404 -> "No active Spotify device found. Open Spotify or pick a device under Connect."
-            429 -> "Spotify rate limit reached. Try again in a moment."
+            429 -> "Rate limit reached. Try again in a moment."
             else -> err.message?.take(120) ?: "Network error. Check your connection."
         }
     }
