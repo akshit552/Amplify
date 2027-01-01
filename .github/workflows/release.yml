@@ -1,0 +1,90 @@
+# Builds the Amplify Windows installer, portable exe, and publishes a GitHub Release.
+name: Release
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/release.yml
+      - scripts/package-windows.ps1
+      - scripts/AmplifySetup.cs
+      - crates/mystify/src/setup.rs
+      - crates/mystify/src/setup/**
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: version
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          if [ "$(head -1 RELEASE_NOTES.md)" != "# Amplify $version" ]; then
+            echo "::error::RELEASE_NOTES.md must start with '# Amplify $version'"
+            exit 1
+          fi
+      - name: Verify new release tag on main
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          TAG: v${{ steps.version.outputs.version }}
+        run: |
+          if [ "$GITHUB_REF" != refs/heads/main ]; then
+            echo "::error::Releases must be built from main"
+            exit 1
+          fi
+          if [ -n "$(git ls-remote origin "refs/tags/$TAG")" ]; then
+            echo "::error::$TAG already exists. Bump version in Cargo.toml first."
+            exit 1
+          fi
+
+  windows:
+    needs: check
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Test
+        run: cargo test --locked -p mystify --lib -- --skip live
+      - name: Build
+        run: cargo build --locked --release -p mystify
+      - name: Package
+        shell: pwsh
+        run: ./scripts/package-windows.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: "Final release/"
+          if-no-files-found: error
+
+  publish:
+    if: github.event_name == 'workflow_dispatch'
+    needs: [check, windows]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows
+          path: files
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.check.outputs.version }}
+        run: |
+          (cd files && sha256sum -c SHA256SUMS.txt)
+          tail -n +2 RELEASE_NOTES.md > notes.md
+          gh release create "v$VERSION" files/* --target "$GITHUB_SHA" \
+            --title "Amplify $VERSION" --notes-file notes.md --generate-notes

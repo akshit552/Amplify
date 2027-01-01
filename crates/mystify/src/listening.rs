@@ -1,0 +1,590 @@
+//! Local, account-scoped listening history. Only sample the device's own player.
+//! The UI keeps recent plays in memory. A single writer orders saves and clears.
+use super::*;
+use serde::{Deserialize, Serialize};
+use std::collections::VecDeque;
+
+mod journal;
+mod page;
+pub mod picture;
+mod recap;
+#[cfg(test)]
+mod tests;
+
+const KEEP: usize = 100_000;
+
+pub(crate) fn account_key(user: &str) -> String {
+    use ring::digest::{digest, SHA256};
+    digest(&SHA256, user.trim().as_bytes()).as_ref().iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Save the day and time as the listener saw them, even if they later change zones.
+pub(crate) fn local_time() -> (i64, u16) {
+    #[cfg(windows)]
+    {
+        use windows::Win32::Foundation::SYSTEMTIME;
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn GetLocalTime(time: *mut SYSTEMTIME);
+        }
+        let mut t = SYSTEMTIME::default();
+        // SAFETY: GetLocalTime initializes a single caller-owned SYSTEMTIME.
+        unsafe { GetLocalTime(&mut t) };
+        (days_from_civil(t.wYear.into(), t.wMonth.into(), t.wDay.into()), t.wHour * 60 + t.wMinute)
+    }
+    #[cfg(not(windows))]
+    {
+        let seconds = (session::now_ms() / 1000) as libc::time_t;
+        let mut t = std::mem::MaybeUninit::uninit();
+        // SAFETY: Both pointers refer to valid storage. Only read on success.
+        if unsafe { libc::localtime_r(&seconds, t.as_mut_ptr()) }.is_null() {
+            return ((seconds / 86_400) as i64, (seconds / 60 % 1440) as u16);
+        }
+        let t = unsafe { t.assume_init() };
+        (
+            days_from_civil(1900 + i64::from(t.tm_year), 1 + i64::from(t.tm_mon), t.tm_mday.into()),
+            (t.tm_hour * 60 + t.tm_min) as u16,
+        )
+    }
+}
+
+pub(crate) fn today() -> i64 {
+    local_time().0
+}
+
+pub(crate) fn local_hour() -> u8 {
+    (local_time().1 / 60) as u8
+}
+
+pub(super) fn image_set_from_url(url: &str) -> ImageSet {
+    if url.is_empty() {
+        return ImageSet::default();
+    }
+    ImageSet {
+        sources: vec![ImageSource {
+            url: url.to_owned(),
+            width: Some(300),
+            height: Some(300),
+        }],
+    }
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+struct Play {
+    started_ms: u64,
+    day: i64,
+    minute: u16,
+    uri: String,
+    title: String,
+    artists: Vec<ArtistRef>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    art: String,
+    duration_ms: u64,
+    explicit: bool,
+    source: String,
+    playlist: Option<String>,
+    heard_ms: u64,
+    skipped: bool,
+}
+
+impl Play {
+    fn new(t: &Track, state: &PlayerState) -> Self {
+        let (day, minute) = local_time();
+        let mut artists = t.artists.clone();
+        if artists.is_empty() && !t.artist_names.is_empty() {
+            artists.push(ArtistRef { name: t.artist_names.clone(), uri: String::new() });
+        }
+        let source = if !state.from_context {
+            tr("Queue or autoplay")
+        } else if state.context_label.is_empty() {
+            tr("Playback")
+        } else {
+            &state.context_label
+        };
+        let playlist = Some(found::list_of(&state.context_uri))
+            .filter(|list| state.from_context && list.starts_with("spotify:playlist:"))
+            .map(str::to_owned);
+        Self {
+            started_ms: session::now_ms(),
+            day,
+            minute,
+            uri: t.uri.clone(),
+            title: t.title.clone(),
+            artists,
+            art: t.art.pick(300).unwrap_or_default().to_owned(),
+            duration_ms: t.duration_ms,
+            explicit: t.explicit,
+            source: source.into(),
+            playlist,
+            heard_ms: 0,
+            skipped: false,
+        }
+    }
+
+    fn artist_names(&self) -> String {
+        self.artists.iter().map(|a| a.name.as_str()).collect::<Vec<_>>().join(", ")
+    }
+
+    fn track(&self) -> Track {
+        Track {
+            uri: self.uri.clone(),
+            title: self.title.clone(),
+            artists: self.artists.clone(),
+            artist_names: self.artist_names(),
+            art: image_set_from_url(&self.art),
+            duration_ms: self.duration_ms,
+            explicit: self.explicit,
+            playable: true,
+            ..Track::default()
+        }
+    }
+}
+
+struct Active {
+    generation: u64,
+    sample: Option<(Instant, u64)>,
+    saved_ms: u64,
+}
+
+/// The decoded position advances in steps. Keep the anchor until it moves, then
+/// accept at most the time that actually elapsed. A seek never adds its distance.
+impl Active {
+    fn progress(&mut self, now: Instant, pos: u64) -> u64 {
+        if let Some((then, old)) = self.sample {
+            if pos == old {
+                return 0;
+            }
+            self.sample = Some((now, pos));
+            let elapsed = now.saturating_duration_since(then).as_millis() as u64;
+            let delta = pos.saturating_sub(old);
+            if delta > elapsed + 1000 {
+                return 0;
+            }
+            return delta.min(elapsed + 50);
+        }
+        self.sample = Some((now, pos));
+        0
+    }
+}
+
+#[derive(Default)]
+pub struct Listening {
+    plays: VecDeque<Play>,
+    active: Option<Active>,
+    last_skip: u64,
+    cleared_generation: Option<u64>,
+    journal: Option<journal::Journal>,
+    loading: bool,
+    want_load: bool,
+    full_loaded: bool,
+    left_page_at: Option<Instant>,
+    error: Option<&'static str>,
+    confirm_clear: bool,
+    page: page::Page,
+    pub(crate) art_cache: HashMap<String, ImageSet>,
+    pub(crate) art_requested: HashMap<String, f64>,
+}
+
+impl Listening {
+    const ART_CACHE_CAP: usize = 400;
+    const ART_RETRY_CAP: usize = 500;
+
+    pub(crate) fn insert_art(&mut self, uri: String, art: ImageSet) {
+        if art.sources.is_empty() {
+            return;
+        }
+        if self.art_cache.len() >= Self::ART_CACHE_CAP && !self.art_cache.contains_key(&uri) {
+            let drop_keys: Vec<String> = self.art_cache.keys().take(100).cloned().collect();
+            for key in drop_keys {
+                self.art_cache.remove(&key);
+            }
+        }
+        self.art_cache.insert(uri, art);
+    }
+
+    pub(crate) fn mark_art_retry(&mut self, uri: String, until: f64, now: f64) {
+        if self.art_requested.len() >= Self::ART_RETRY_CAP {
+            self.art_requested.retain(|_, &mut t| now < t);
+            if self.art_requested.len() >= Self::ART_RETRY_CAP {
+                let drop_keys: Vec<String> = self
+                    .art_requested
+                    .iter()
+                    .filter(|(_, t)| t.is_finite())
+                    .take(100)
+                    .map(|(k, _)| k.clone())
+                    .collect();
+                for key in drop_keys {
+                    self.art_requested.remove(&key);
+                }
+            }
+        }
+        self.art_requested.insert(uri, until);
+    }
+    fn send(&mut self, change: journal::Change) {
+        if let Some(j) = &self.journal {
+            if j.send(change).is_err() {
+                self.error = Some("Could not update listening history on disk.");
+            }
+        }
+    }
+
+    pub(crate) fn checkpoint(&mut self) {
+        if let (Some(a), Some(p)) = (&mut self.active, self.plays.back()) {
+            a.saved_ms = p.heard_ms;
+            self.send(journal::Change::Progress(p.started_ms, p.heard_ms, p.skipped));
+        }
+    }
+
+    fn finish(&mut self) {
+        if self.active.is_some() {
+            self.checkpoint();
+            self.active = None;
+        }
+    }
+
+    fn clear(&mut self, generation: u64) {
+        self.active = None;
+        self.cleared_generation = Some(generation);
+        self.plays.clear();
+        self.page = page::Page::default();
+        self.art_cache.clear();
+        self.art_requested.clear();
+        self.loading = false; // Ignore a load that was queued before Clear.
+        self.want_load = false;
+        self.full_loaded = true;
+        self.confirm_clear = false;
+        self.send(journal::Change::Clear);
+    }
+
+    fn observe(&mut self, state: &PlayerState, enabled: bool, now: Instant) {
+        if !enabled {
+            if let Some(a) = &mut self.active {
+                if a.sample.take().is_some() {
+                    self.checkpoint();
+                }
+            }
+            self.last_skip = state.skip_serial;
+            return;
+        }
+        if self.last_skip != state.skip_serial {
+            self.last_skip = state.skip_serial;
+            if self.active.as_ref().is_some_and(|a| a.generation == state.skipped_generation) {
+                if let Some(p) = self.plays.back_mut() {
+                    p.skipped = true;
+                }
+                self.page.invalidate_stats();
+                self.checkpoint();
+            }
+        }
+        if self.active.as_ref().is_some_and(|a| a.generation != state.playback_generation) {
+            self.finish();
+        }
+        if !state.is_playing() || state.audio_loading || state.mix_preview.is_some() || state.clip {
+            if let Some(a) = &mut self.active {
+                a.sample = None;
+            }
+            return;
+        }
+        if self.cleared_generation == Some(state.playback_generation) {
+            return;
+        }
+        let Some(track) = &state.now_playing else {
+            return;
+        };
+        if track.narration.is_some()
+            || !(track.uri.starts_with("spotify:track:") || local_files::is_local_uri(&track.uri))
+        {
+            return;
+        }
+        if self.active.is_none() {
+            let p = Play::new(track, state);
+            self.send(journal::Change::Start(Box::new(p.clone())));
+            let evicted = self.plays.len() >= KEEP;
+            if evicted {
+                self.plays.pop_front();
+            }
+            self.plays.push_back(p);
+            self.page.appended(&self.plays, evicted);
+            self.active = Some(Active { generation: state.playback_generation, sample: None, saved_ms: 0 });
+        }
+        let active_idx = self.plays.len().saturating_sub(1);
+        if let (Some(a), Some(p)) = (&mut self.active, self.plays.back_mut()) {
+            let delta = a.progress(now, state.position_ms);
+            if delta != 0 {
+                p.heard_ms += delta;
+                self.page.progress(p.day, delta, active_idx);
+                if p.heard_ms - a.saved_ms >= 60_000 {
+                    self.checkpoint();
+                }
+            }
+        }
+    }
+
+    /// Requests lazy loading of the full on-disk history into RAM.
+    pub(crate) fn ensure_loaded(&mut self) {
+        self.left_page_at = None;
+        if self.full_loaded || self.loading {
+            return;
+        }
+        if let Some(j) = &self.journal {
+            if j.send(journal::Change::Load).is_ok() {
+                self.loading = true;
+                self.want_load = false;
+            }
+        } else {
+            self.want_load = true;
+        }
+    }
+
+    /// Releases full historical plays from RAM after staying off the History page.
+    pub(crate) fn unload_if_idle(&mut self, now: Instant) {
+        const IDLE_UNLOAD: Duration = Duration::from_secs(60);
+        const SESSION_KEEP: usize = 32;
+        if !self.full_loaded || self.loading {
+            return;
+        }
+        let since = *self.left_page_at.get_or_insert(now);
+        if now.duration_since(since) < IDLE_UNLOAD {
+            return;
+        }
+        let keep = SESSION_KEEP.max(usize::from(self.active.is_some()));
+        if self.plays.len() > keep {
+            self.plays.drain(..self.plays.len() - keep);
+        }
+        self.plays.shrink_to_fit();
+        self.page = page::Page::default();
+        self.art_cache.clear();
+        self.art_cache.shrink_to_fit();
+        self.art_requested.clear();
+        self.art_requested.shrink_to_fit();
+        self.full_loaded = false;
+        self.left_page_at = None;
+    }
+
+    fn merge_loaded(&mut self, mut log: VecDeque<Play>) {
+        if !self.plays.is_empty() {
+            let mut seen: HashSet<u64> = log.iter().map(|p| p.started_ms).collect();
+            for play in self.plays.drain(..) {
+                if seen.insert(play.started_ms) {
+                    log.push_back(play);
+                }
+            }
+        }
+        log.drain(..log.len().saturating_sub(KEEP));
+        self.plays = log;
+        self.full_loaded = true;
+        self.loading = false;
+        self.page.invalidate();
+    }
+
+    fn poll(&mut self, user: &str, player: &Player, enabled: bool) {
+        if self.journal.is_none() && self.error.is_none() {
+            let path = user_data::data_dir().join("listening").join(format!("{}.jsonl", account_key(user)));
+            match journal::Journal::open(path) {
+                Ok(j) => {
+                    if self.want_load {
+                        if j.send(journal::Change::Load).is_ok() {
+                            self.loading = true;
+                            self.want_load = false;
+                        }
+                    }
+                    self.journal = Some(j);
+                }
+                Err(_) => self.error = Some("Could not start the local listening history writer."),
+            }
+        }
+        while let Some(msg) = self.journal.as_ref().and_then(|j| j.events.try_recv().ok()) {
+            match msg {
+                journal::Event::Loaded(log) if self.loading => {
+                    self.merge_loaded(log);
+                    if enabled {
+                        player.send(PlayerCommand::SetRecentTracks(self.recent()));
+                    }
+                }
+                journal::Event::Loaded(_) => {}
+                journal::Event::Error(message) => {
+                    self.error = Some(message);
+                    self.loading = false;
+                }
+                journal::Event::Cleared => self.error = None,
+            }
+        }
+    }
+
+    #[cfg(all(test, feature = "lab"))]
+    pub(crate) fn count(&self) -> usize {
+        self.plays.len()
+    }
+
+    /// Songs heard on `day` or later. Skipped ones do not count.
+    pub(crate) fn played_since(&self, day: i64) -> HashSet<&str> {
+        self.plays.iter().rev().take_while(|p| p.day >= day).filter(|p| !p.skipped).map(|p| p.uri.as_str()).collect()
+    }
+
+    pub(crate) fn recent(&self) -> Vec<String> {
+        self.plays.iter().rev().take(500).map(|p| p.uri.clone()).collect()
+    }
+
+    /// Read-only listening summary for the `Mystify.stats` extension API.
+    pub(crate) fn stats_json(&mut self, days: Option<u32>, limit: usize) -> serde_json::Value {
+        self.ensure_loaded();
+        let limit = limit.clamp(1, 50);
+        let cutoff = days.map(|d| local_time().0 - i64::from(d.saturating_sub(1)));
+        let mut total_plays: u64 = 0;
+        let mut total_skips: u64 = 0;
+        let mut total_ms: u64 = 0;
+        let mut track_counts: HashMap<&str, (u64, u64, &Play)> = HashMap::new();
+        let mut artist_counts: HashMap<String, (u64, u64)> = HashMap::new();
+        let mut recent: Vec<serde_json::Value> = Vec::new();
+
+        for p in self.plays.iter().rev() {
+            if let Some(min_day) = cutoff {
+                if p.day < min_day {
+                    break;
+                }
+            }
+            if recent.len() < limit {
+                recent.push(serde_json::json!({
+                    "uri": p.uri,
+                    "title": p.title,
+                    "artists": p.artists.iter().map(|a| a.name.as_str()).collect::<Vec<_>>(),
+                    "heardMs": p.heard_ms,
+                    "durationMs": p.duration_ms,
+                    "skipped": p.skipped,
+                    "startedMs": p.started_ms,
+                    "source": p.source,
+                }));
+            }
+            total_ms = total_ms.saturating_add(p.heard_ms);
+            if p.skipped {
+                total_skips += 1;
+                continue;
+            }
+            total_plays += 1;
+            let entry = track_counts.entry(p.uri.as_str()).or_insert((0, 0, p));
+            entry.0 += 1;
+            entry.1 = entry.1.saturating_add(p.heard_ms);
+            for a in &p.artists {
+                if !a.name.is_empty() {
+                    let ae = artist_counts.entry(a.name.clone()).or_insert((0, 0));
+                    ae.0 += 1;
+                    ae.1 = ae.1.saturating_add(p.heard_ms);
+                }
+            }
+        }
+
+        let mut top_tracks: Vec<_> = track_counts.into_values().collect();
+        top_tracks.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
+        let top_tracks: Vec<serde_json::Value> = top_tracks
+            .into_iter()
+            .take(limit)
+            .map(|(plays, ms, p)| {
+                serde_json::json!({
+                    "uri": p.uri,
+                    "title": p.title,
+                    "artists": p.artists.iter().map(|a| a.name.as_str()).collect::<Vec<_>>(),
+                    "plays": plays,
+                    "heardMs": ms,
+                })
+            })
+            .collect();
+
+        let mut top_artists: Vec<_> = artist_counts.into_iter().collect();
+        top_artists.sort_by(|a, b| b.1 .0.cmp(&a.1 .0).then_with(|| b.1 .1.cmp(&a.1 .1)));
+        let top_artists: Vec<serde_json::Value> = top_artists
+            .into_iter()
+            .take(limit)
+            .map(|(name, (plays, ms))| {
+                serde_json::json!({
+                    "name": name,
+                    "plays": plays,
+                    "heardMs": ms,
+                })
+            })
+            .collect();
+
+        serde_json::json!({
+            "days": days,
+            "totalPlays": total_plays,
+            "totalSkips": total_skips,
+            "totalMs": total_ms,
+            "totalMinutes": total_ms / 60_000,
+            "topTracks": top_tracks,
+            "topArtists": top_artists,
+            "recent": recent,
+        })
+    }
+}
+
+impl Drop for Listening {
+    fn drop(&mut self) {
+        self.finish();
+    }
+}
+
+impl Desk {
+    pub fn tick_listening(&mut self) {
+        if self.jobs.user.trim().is_empty() {
+            return;
+        }
+        let enabled = !self.extra.no_local_history && !self.extra.private_session;
+        let local = self.remote_target().is_none();
+        let on_page = self.route == Route::Listening;
+        let log = &mut self.v.listening;
+        let was_loading = log.loading;
+        let now = Instant::now();
+        if !cfg!(any(test, feature = "lab")) {
+            log.poll(&self.jobs.user, &self.player, enabled);
+            if on_page {
+                log.ensure_loaded();
+            } else {
+                log.unload_if_idle(now);
+            }
+        }
+        log.observe(&self.local, enabled && local, now);
+        if was_loading && !log.loading {
+            self.place_own_sections();
+        }
+    }
+
+    pub fn listening_settings(&mut self, ui: &mut Ui) {
+        self.settings_card(ui, "local-history", tr("Listening history"),
+            tr("Stored on this device for this account"), |this, ui| {
+                if this.setting_switch(ui, tr("Remember local listening"), !this.extra.no_local_history) {
+                    this.extra.no_local_history = !this.extra.no_local_history;
+                    let active = !this.extra.no_local_history && !this.extra.private_session;
+                    this.player.send(PlayerCommand::SetLocalHistory(active));
+                    let log = &mut this.v.listening;
+                    let recent = if !active { log.checkpoint(); Vec::new() } else { log.recent() };
+                    this.player.send(PlayerCommand::SetRecentTracks(recent));
+                    this.save();
+                }
+                settings::setting_hint(ui, tr("Keep up to 100,000 plays for your timeline, statistics and shuffle. Turning this off stops new entries and keeps existing ones."));
+                if action(ui, tr("Open listening history"), Icon::Clock, false) { this.go(Route::Listening); }
+                if this.v.listening.confirm_clear {
+                    para(ui, tr("Permanently delete this account’s local listening history and statistics?"));
+                    if action(ui, tr("Delete history"), Icon::Trash, true) {
+                        this.v.listening.clear(this.local.playback_generation);
+                        this.extra.played.clear();
+                        this.v.played_last = this.local.now_playing.as_ref().map(|t| t.uri.clone()).unwrap_or_default();
+                        this.clear_saved_sessions();
+                        this.save();
+                    }
+                    if action(ui, tr("Cancel"), Icon::Close, false) { this.v.listening.confirm_clear = false; }
+                } else if action(ui, tr("Clear history"), Icon::Trash, false) {
+                    this.v.listening.confirm_clear = true;
+                }
+                if let Some(error) = this.v.listening.error { para(ui, tr(error)); }
+            });
+    }
+
+    fn clear_saved_sessions(&self) {
+        self.player.send(PlayerCommand::SetRecentTracks(Vec::new()));
+        self.player.send(PlayerCommand::ClearSessions);
+        if !self.jobs.user.trim().is_empty() && !cfg!(any(test, feature = "lab")) {
+            let path = user_data::data_dir()
+                .join(format!("sessions-{}.json", listening::account_key(&self.jobs.user)));
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}

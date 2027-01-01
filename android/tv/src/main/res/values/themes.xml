@@ -1,0 +1,6 @@
+<resources>
+    <style name="Theme.AmplifyTv" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">#060A11</item>
+        <item name="android:windowFullscreen">true</item>
+    </style>
+</resources>

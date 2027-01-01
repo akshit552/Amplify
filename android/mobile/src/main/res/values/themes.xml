@@ -1,0 +1,7 @@
+<resources>
+    <style name="Theme.Amplify" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">#060A11</item>
+        <item name="android:statusBarColor">#060A11</item>
+        <item name="android:navigationBarColor">#090E17</item>
+    </style>
+</resources>

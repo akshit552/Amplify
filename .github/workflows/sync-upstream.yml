@@ -1,0 +1,78 @@
+# Watches upstream Angelydapeely56/Mystify for new releases.
+# When a newer version is published, opens a PR or logs the update so Amplify
+# keeps its rebrand, custom features (Nova Automix, keybinds), and updater target.
+name: Sync Upstream Mystify
+
+on:
+  schedule:
+    - cron: '0 */6 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  check-upstream:
+    runs-on: ubuntu-latest
+    outputs:
+      upstream_tag: ${{ steps.cmp.outputs.upstream_tag }}
+      needs_update: ${{ steps.cmp.outputs.needs_update }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: cmp
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          current=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)
+          upstream_tag=$(curl -fsSL -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/Angelydapeely56/Mystify/releases/latest" \
+            | jq -r '.tag_name')
+          upstream_ver="${upstream_tag#v}"
+          echo "Current Amplify: $current | Upstream Mystify: $upstream_ver ($upstream_tag)"
+          echo "upstream_tag=$upstream_tag" >> "$GITHUB_OUTPUT"
+          newest=$(printf '%s\n%s\n' "$current" "$upstream_ver" | sort -V | tail -n1)
+          if [ "$upstream_ver" != "$current" ] && [ "$newest" = "$upstream_ver" ]; then
+            echo "needs_update=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "needs_update=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  prepare-update:
+    needs: check-upstream
+    if: needs.check-upstream.outputs.needs_update == 'true'
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Sync & Rebrand Upstream
+        shell: pwsh
+        env:
+          TAG: ${{ needs.check-upstream.outputs.upstream_tag }}
+        run: |
+          git config user.name "amplify-sync-bot"
+          git config user.email "bot@amplify.local"
+          $branch = "sync/$TAG"
+          git checkout -b $branch
+          git remote add upstream https://github.com/Angelydapeely56/Mystify.git
+          git fetch --depth 1 upstream "refs/tags/${TAG}:refs/tags/${TAG}"
+          # Overlay updated upstream crates/Cargo while preserving Amplify-only files
+          git archive --format=tar $TAG Cargo.toml Cargo.lock crates themes vendor RELEASE_NOTES.md | tar -xf -
+          # Re-run Amplify rebrand script (preserves updater repo akshit552/Amplify & custom files)
+          ./scripts/rebrand-amplify.ps1
+          git checkout HEAD -- crates/mystify/src/updater.rs crates/mystify/Cargo.toml crates/mystify/build.rs crates/mystify/src/keybinds.rs crates/mystify-audio/src/nova_automix.rs assets/ scripts/
+          $ver = $TAG.TrimStart('v')
+          $setup = Get-Content scripts/AmplifySetup.cs -Raw
+          $setup = $setup -replace 'public const string DisplayVersion = "[^"]+";', "public const string DisplayVersion = `"$ver`";"
+          Set-Content scripts/AmplifySetup.cs -Value $setup -NoNewline
+          git add -A
+          if (-not (git diff --cached --quiet)) {
+            git commit -m "chore: sync upstream Mystify $TAG and preserve Amplify rebrand"
+            git push -u origin $branch --force
+            gh pr create --title "Sync upstream Mystify $TAG (Amplify)" `
+              --body "Automated sync from upstream Mystify \`$TAG\` with Amplify rebrand and custom features preserved. Review Nova Automix/keybinds hooks if CI flags a build error, then merge and run the **Release** workflow." `
+              --base main --head $branch
+          }
+        env:
+          GH_TOKEN: ${{ github.token }}

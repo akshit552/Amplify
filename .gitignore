@@ -1,0 +1,12 @@
+/target
+/Reference
+/Final release
+/dist
+*.previous
+*.update
+*.part
+android/.gradle
+android/local.properties
+android/*/build
+android/build
+e1fdba86-e7ce-4626-b451-5873fdb0226e.png
