@@ -1,81 +1,131 @@
 <div align="center">
 
-<img src="assets/logo-256.png" width="104" alt="Amplify logo">
+<img src="assets/logo-256.png" width="96" alt="Amplify logo">
 
 # Amplify
 
-**A native music client for Windows, Android & Android TV — with Nova Automix, customizable shortcuts, Connect, and Jam.**
+**A fast, native Spotify client for Windows, Android & Android TV — GPU-rendered in Rust with no Electron or Chromium.**
 
 [![Latest release](https://img.shields.io/github/v/release/akshit552/Amplify?style=flat-square&color=22d3ee&label=release)](https://github.com/akshit552/Amplify/releases/latest)
-[![Platforms](https://img.shields.io/badge/platforms-Windows%20%7C%20Android%20%7C%20Android%20TV-2563eb?style=flat-square)](#downloads)
-[![Architecture](https://img.shields.io/badge/Android%20ABI-32--bit%20%26%2064--bit-0891b2?style=flat-square)](#android--android-tv)
-[![Built with Rust & Kotlin](https://img.shields.io/badge/built%20with-Rust%20%26%20Kotlin-38bdf8?style=flat-square)](#architecture)
-[![MIT license](https://img.shields.io/badge/license-MIT-2dd4bf?style=flat-square)](LICENSE)
+[![Windows 10 and 11](https://img.shields.io/badge/Windows-10%20%2F%2011-3787e5?style=flat-square)](#getting-started)
+[![Android & TV](https://img.shields.io/badge/Android%20%26%20TV-32--bit%20%26%2064--bit-0891b2?style=flat-square)](#android--android-tv)
+[![Built with Rust](https://img.shields.io/badge/built%20with-Rust-dea584?style=flat-square)](#build-from-source)
+[![MIT license](https://img.shields.io/badge/license-MIT-48c6a9?style=flat-square)](LICENSE)
 
-[**Download Latest Release**](https://github.com/akshit552/Amplify/releases/latest) · [**Features**](#features) · [**Android & TV**](#android--android-tv) · [**Auto-Sync Updates**](#staying-updated-without-reverting-to-mystify) · [**Build from Source**](#build-from-source)
+[**Download Releases**](https://github.com/akshit552/Amplify/releases/latest) · [**Overview**](#about-amplify) · [**Features**](#core-features) · [**What's new**](#whats-new-in-0106) · [**Android & TV**](#android--android-tv) · [**Build from source**](#build-from-source)
 
 </div>
 
 <p align="center">
-  <img src="docs/images/hero-banner.jpg" alt="Amplify ecosystem across Windows desktop, Android phone, and Android TV" width="100%">
+  <img src="docs/images/home.webp" alt="Amplify Home page in Liquid Glass layout">
 </p>
 
 ## About Amplify
 
-**Amplify** is an independent, multi-platform Spotify client built around a GPU-rendered Rust desktop app (based on and referencing [Angelydapeely56/Mystify](https://github.com/Angelydapeely56/Mystify)) paired with native **Android Mobile** and **Android TV** apps in Kotlin & Jetpack Compose.
+Amplify is an independent desktop client for your Spotify library and local music collection, built on [Angelydapeely56/Mystify](https://github.com/Angelydapeely56/Mystify) in Rust. Instead of wrapping a web browser in Electron or Chromium, Amplify draws its interface directly on the GPU using a custom `wgpu` UI toolkit (`rust-glass`). That keeps startup quick, scrolling responsive, and memory and VRAM usage low — even while you leave it open all day alongside games or heavy creative apps.
+
+On top of upstream Mystify, Amplify includes **Nova Automix**, **customizable keyboard shortcuts**, an **Amplify-locked updater** (checks `akshit552/Amplify` Releases and refuses non-`Amplify-` binaries so updates never revert to Mystify), automated upstream release syncing, and native **Android Phone** & **Android TV** apps.
+
+---
+
+## Getting Started
+
+1. Download **`Amplify-0.10.6-Setup.exe`** (Windows installer), **`Amplify-0.10.6-Portable.exe`** (standalone), **`Amplify-Mobile-0.10.6.apk`** (Android phone, 32/64-bit), or **`Amplify-TV-0.10.6.apk`** (Android TV, 32/64-bit) from [GitHub Releases](https://github.com/akshit552/Amplify/releases/latest).
+2. *(Optional)* Verify downloads against **`SHA256SUMS.txt`** on the release page:
+   ```powershell
+   Get-FileHash -Algorithm SHA256 -LiteralPath '.\Amplify-0.10.6-Setup.exe'
+   ```
+3. Launch Amplify, sign in with your Spotify account, and pick **This computer** in **Devices** to play audio natively. *(Features like Lossless/FLAC audio and hosting native Jams require a compatible Spotify Premium plan.)*
+
+---
+
+## Core Features
+
+### Native Performance & Offline Playback
+
+- **Built directly on the GPU:** Written in Rust with `wgpu`, zero browser processes, fast cached startup, and hardware-accelerated layout and blur shaders.
+- **Light on RAM and VRAM:** Large cached tracks stream from disk instead of sitting in memory, offscreen cover textures release automatically when minimized or sent to the system tray, and background repaints throttle down while the window is unfocused.
+- **Automatic offline mode & downloads:** Amplify detects connectivity drops automatically and switches to your offline playlist downloads and local music files without needing a restart.
+- **Full local music integration:** Scan local folders (MP3, FLAC, OGG, WAV, M4A), play them alongside Spotify tracks, drag them onto **Liked Songs**, and manage liked local tracks right inside your library.
+
+---
+
+### Layouts, Liquid Glass & Themes
+
+Switch freely between **Liquid Glass** (frosted translucent surfaces, subtle moving album backgrounds, and optional **Desktop behind the glass** translucency) and the flat **Amplify** layout. In **Settings → Appearance**, you can tune **Glass blur** and **Glass opacity** sliders natively, turn on **Dynamic accent from cover art** so controls match the album playing, schedule automatic day/night themes, or browse built-in looks in the **Theme Gallery**.
+
+<table>
+  <tr>
+    <td width="50%"><img src="docs/images/spotify.webp" alt="Flat Amplify layout"><br><sub><b>Flat Amplify layout</b> — clean panels, customizable accent colors, and full CSS/JS theming</sub></td>
+    <td width="50%"><img src="docs/images/themes.webp" alt="Built-in Theme Gallery"><br><sub><b>Theme Gallery</b> — ready-made presets, copy/paste sharing, and live-reloading custom themes</sub></td>
+  </tr>
+</table>
+
+---
+
+### Audio Engine, Nova Automix, Equalizer & Casting
+
+Amplify uses its own Rust audio pipeline for gapless playback, loudness normalization, Lossless/FLAC streaming (Premium), smart crossfade, and **Nova Automix** (24 dB/oct filter sweeps, bass handoff, vocal-safe blending, and echo-out transitions).
 
 <p align="center">
-  <img src="docs/images/features-showcase.jpg" alt="Nova Automix waveforms, live synced lyrics, equalizer, and multi-device Jam listening" width="100%">
+  <img src="docs/images/equalizer.webp" alt="Amplify 6 and 12-band Equalizer with live FFT spectrum">
 </p>
 
-## Features
+- **6-band & 12-band Equalizer + Pitch & Key Shifter:** Switch between Basic and Pro bands, load presets, watch the live FFT frequency spectrum, and shift pitch/key in real time (`-12` to `+12` semitones) with Camelot notation.
+- **Per-device audio profiles:** Remembers separate volume, normalization, and EQ settings for each output device (headphones, speakers, DACs).
+- **Multi-room & device casting:** Control Amplify remotely over **Spotify Connect**, or cast straight from the **Devices** picker to **Google Cast**, **Sonos**, and **DLNA/UPnP** receivers on your local network.
 
-- **Windows Desktop (`v0.10.6`):**
-  - GPU-rendered native Rust UI (`wgpu` / `rust-glass`) with zero Electron or Chromium overhead.
-  - **Nova Automix** — 24 dB/oct filter sweeps, bass handoff, vocal-safe blending, and echo-out transitions.
-  - **Customizable Keyboard Shortcuts** — click-to-rebind shortcut editor with conflict detection under *Settings -> Controls*.
-  - **Upstream `0.10.6` features included** — expanded Features & Debloat controls, Hindi & Indian lyrics romanization, clickable profile stats, Spicetify theme/extension compatibility, Discord Rich Presence, and local files.
-  - **Amplify-locked Updater** — checks `akshit552/Amplify` Releases only and refuses any non-`Amplify-` asset so updates never revert back to Mystify.
-- **Android Mobile (`com.amplify.music`):**
-  - Universal **32-bit (`armeabi-v7a`) & 64-bit (`arm64-v8a`)** support.
-  - Embedded **Spotify OAuth 2.0 + PKCE login page** inside the app (plus system browser & token fallback).
-  - Live Spotify Connect device switching, playback controls, search, library, and Nova Automix mode selector.
-  - **Jam** support via Spotify's `social-connect` protocol (respecting Spotify Premium entitlement: Premium hosts Jams; Free accounts can join via link in control-only mode where supported).
-  - CrashGuard global recovery & diagnostics logging.
-- **Android TV (`com.amplify.music.tv`):**
-  - Designed for the living room with full **D-pad remote focus navigation** and glowing cyan card selection rings.
-  - Features Amplify's original geometric prism **"A"** logo, left vertical navigation rail, floating Now Playing pill with animated waveform bars, quick-pick cards, *Jump back in*, and *Made for you* shelves.
-  - **Code + QR Login Screen** so you never have to type passwords with a TV remote.
-  - Universal **32-bit & 64-bit** Android TV compatibility.
+---
 
-## Staying Updated (Without Reverting to Mystify)
+### Synced Lyrics, Discovery & Listening Stats
 
-Amplify updates check **`github.com/akshit552/Amplify/releases/latest`** and enforce an `Amplify-` asset prefix in [updater.rs](crates/mystify/src/updater.rs).
+Lyrics are fetched concurrently from Spotify, LyricsPlus, BiniLyrics, and LRCLIB with word-by-word highlighting and offline romanization for Japanese, Korean, Chinese, and Indian scripts (Hindi/Devanagari, Punjabi, Bengali, Gujarati, Odia, Tamil, Telugu, Kannada, Malayalam).
 
-An automated GitHub Actions workflow ([`.github/workflows/sync-upstream.yml`](.github/workflows/sync-upstream.yml)) watches [Angelydapeely56/Mystify](https://github.com/Angelydapeely56/Mystify) every 6 hours. When a newer upstream release lands, it syncs the new source, reapplies Amplify's rebranding (`scripts/rebrand-amplify.ps1`), preserves custom features (`nova_automix.rs`, `keybinds.rs`, `AmplifySetup.cs`), and opens a PR ready for the **Release** workflow to build and publish `Amplify-<version>-Setup.exe` & `Amplify-<version>-Portable.exe`.
+<table>
+  <tr>
+    <td width="50%"><img src="docs/images/lyrics.webp" alt="Word-by-word synced lyrics"><br><sub><b>Synced lyrics</b> — word-by-word highlighting, overlapping vocals, romanization, and per-song timing offset</sub></td>
+    <td width="50%"><img src="docs/images/sections.webp" alt="Customizing Home page sections"><br><sub><b>Customizable Home</b> — reorder or hide shelves, filter Liked Songs by genre/mood chips, and browse What's New</sub></td>
+  </tr>
+</table>
 
-## Downloads
+---
 
-| Platform | File |
-| --- | --- |
-| Windows Installer | `Amplify-0.10.6-Setup.exe` |
-| Windows Portable | `Amplify-0.10.6-Portable.exe` |
-| Android Phone (32 & 64-bit) | `Amplify-Mobile-0.10.6.apk` |
-| Android TV (32 & 64-bit) | `Amplify-TV-0.10.6.apk` |
-| Checksums | `SHA256SUMS.txt` |
+### Android & Android TV
+
+Located under [`android/`](android/) — built with Kotlin, Jetpack Compose, OkHttp, Coil, and ZXing, supporting **both 32-bit (`armeabi-v7a`) and 64-bit (`arm64-v8a`)** devices (plus `x86` / `x86_64`):
+
+- **Amplify Mobile (`Amplify-Mobile-0.10.6.apk`):** Embedded Spotify OAuth 2.0 + PKCE login page, Home/Search/Library, Spotify Connect device switcher, Jam host/join (respecting Spotify Premium requirements), Nova Automix mode selector, and CrashGuard recovery.
+- **Amplify TV (`Amplify-TV-0.10.6.apk`):** Dark ambient cyan TV interface with Amplify's custom geometric prism **"A"** logo, left vertical navigation rail, floating Now Playing pill, quick-pick cards, D-pad glowing cyan focus cards, QR + pairing-code login screen, Connect, and Jam.
+
+---
+
+## What's New in 0.10.6
+
+- **Full UI & subsystem debloat in Liquid Glass and Amplify:** Expanded **Settings → General → Features & Debloat** plus 1-click **Minimal Mode**.
+- **Spicetify theme importer:** Import themes straight from your Spicetify `Themes` folder or a standalone `color.ini` file.
+- **Hindi & Indian lyrics romanization (#240):** Offline Latin romanization across Devanagari, Gurmukhi, Bengali, Gujarati, Odia, Tamil, Telugu, Kannada, and Malayalam.
+- **Amplify updater lock & upstream sync:** Updater now checks `akshit552/Amplify/releases/latest`, enforces `Amplify-` asset prefixes, and pairs with [`.github/workflows/sync-upstream.yml`](.github/workflows/sync-upstream.yml).
+
+---
 
 ## Build from Source
 
 ```powershell
-# Windows Desktop
+# Windows Desktop (Rust 1.90+)
 cargo build --release -p mystify
 ./scripts/package-windows.ps1
 
-# Android Phone & TV (requires JDK 21 & Android SDK)
+# Android Phone & TV (JDK 21 & Android SDK)
 cd android
 gradle :mobile:assembleRelease :tv:assembleRelease
 ```
 
-## Attribution & License
+---
 
-Released under the [MIT License](LICENSE). Built with reference to and code derived from [Angelydapeely56/Mystify](https://github.com/Angelydapeely56/Mystify); original notices are preserved in `LICENSE`, `THIRD_PARTY_LICENSES.md`, and `NOTICE.md` files. Amplify is an unofficial client and is not affiliated with, endorsed by, or sponsored by Spotify AB.
+## Feedback, Disclaimer & License
+
+- **Independent project:** Amplify is an unofficial client based on [Angelydapeely56/Mystify](https://github.com/Angelydapeely56/Mystify) and is not affiliated with, endorsed by, or sponsored by Spotify AB. Spotify and its logo are trademarks of their respective owners.
+- **License:** [MIT License](LICENSE). Bundled third-party resources with separate terms:
+  - [PlayPlay resources](crates/mystify-core/src/playplay/data/NOTICE.md) (CC BY-NC-SA 4.0, non-commercial)
+  - [Lyrics reading dictionaries](crates/mystify-core/src/readings/data/NOTICE.md)
+  - [Google Cast sign-in](crates/mystify-core/src/cast/NOTICE.md) (MIT, adapted from Spotifast)
